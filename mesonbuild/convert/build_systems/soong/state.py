@@ -28,8 +28,13 @@ from mesonbuild.convert.instance.convert_instance_utils import (
     ConvertInstanceFileGroup,
     ConvertInstancePythonBinary,
 )
-from mesonbuild.convert.build_systems.common import ConvertBackend, ConvertStateTracker
+from mesonbuild.convert.build_systems.common import (
+    ConfigContext,
+    ConvertBackend,
+    ConvertStateTracker,
+)
 from mesonbuild.convert.build_systems.target import (
+    ConfigPoint,
     ConvertAttr,
     ConvertTarget,
     ConvertTargetType,
@@ -198,9 +203,8 @@ class SoongBackend(ConvertBackend):
         )
 
     def add_flag_config(self, target: ConvertFlag, instance: ConvertInstanceFlag,
-                        platform: HermeticPlatformInstance,
-                        custom_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
-        label = self.get_label(platform, custom_instances)
+                        ctx: ConfigContext) -> None:  # fmt: skip
+        label = self.get_label(ctx)
 
         if instance.language == 'c':
             target.get_attribute_node(ConvertAttr.SOONG_CFLAGS).add_conditional_values(
@@ -225,20 +229,18 @@ class SoongBackend(ConvertBackend):
 
     def add_include_dir_config(self, target: ConvertIncludeDirectory,
                                instance: ConvertInstanceIncludeDirectory,
-                               platform: HermeticPlatformInstance,
-                               custom_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
-        label = self.get_label(platform, custom_instances)
+                               ctx: ConfigContext) -> None:  # fmt: skip
+        label = self.get_label(ctx)
 
         target.get_attribute_node(ConvertAttr.INCLUDES).add_conditional_values(
             label, list(instance.paths)
         )
 
     def add_file_group_config(self, target: ConvertFileGroup, instance: ConvertInstanceFileGroup,
-                              platform: HermeticPlatformInstance,
-                              custom_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
+                              ctx: ConfigContext) -> None:  # fmt: skip
         # Soong doesn't support arch + OS mutators on filegroups
         # Soong team seems open to adding it, but who has the time?
-        label = custom_instances
+        label = ConfigPoint(ctx.name, ctx.custom_selects)
 
         # As a consequence of the above issue, we can't effectively fix the case where
         # the subdirectories of a filegroup instance vary. This can be solved in various
@@ -321,8 +323,8 @@ class SoongBackend(ConvertBackend):
                 mlog.warning(f'Dropped custom target {ct.name} that differed across configs')
                 return
 
-            platform, _ = state_tracker.get_current_config()
-            target.platforms.add(platform)
+            ctx = state_tracker.get_current_config()
+            target.platforms.add(ctx.platform)
 
             ct.command_list_srcs = [
                 self._resolve_custom_target_impl(s) for s in ct.command_list_srcs
@@ -350,8 +352,8 @@ class SoongBackend(ConvertBackend):
             )
 
         target = T.cast(ConvertRustBindgen, state_tracker.targets[instance.target_name])
-        platform, custom_instances = state_tracker.get_current_config()
-        label = self.get_label(platform, custom_instances)
+        ctx = state_tracker.get_current_config()
+        label = self.get_label(ctx)
 
         target.single_attributes[ConvertAttr.RUST_CRATE_NAME] = f'"{instance.crate_name}"'
         if instance.rust_edition:
@@ -380,7 +382,7 @@ class SoongBackend(ConvertBackend):
                     gen_inc_name, instance.subdir
                 )
             gen_inc_target = T.cast(ConvertIncludeDirectory, state_tracker.targets[gen_inc_name])
-            gen_inc_target.platforms.add(platform)
+            gen_inc_target.platforms.add(ctx.platform)
             gen_inc_target.get_attribute_node(
                 ConvertAttr.SOONG_GENERATED_HEADERS
             ).add_common_values(resolved_gen_headers)
@@ -408,9 +410,8 @@ class SoongBackend(ConvertBackend):
 
     def add_build_target_config(self, target: ConvertBuildTarget,
                                 instance: ConvertInstanceBuildTargetType,
-                                platform: HermeticPlatformInstance,
-                                custom_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
-        label = self.get_label(platform, custom_instances)
+                                ctx: ConfigContext) -> None:  # fmt: skip
+        label = self.get_label(ctx)
         if instance.install:
             target.soong_target_block |= SoongTargetBlock.ANDROID_INSTALL
         header_libs = list(instance.generated_include_dirs.keys()) + _get_soong_targets(

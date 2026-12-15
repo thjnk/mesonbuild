@@ -5,6 +5,8 @@
 from __future__ import annotations
 import typing as T
 from bisect import insort
+from collections import defaultdict
+from dataclasses import dataclass
 
 from mesonbuild.mesonlib import MachineChoice, MesonException
 from mesonbuild.convert.common_defs import SelectInstance
@@ -28,6 +30,8 @@ from mesonbuild.convert.instance.convert_instance_build_target import (
 )
 
 from mesonbuild.convert.build_systems.target import (
+    ConfigPoint,
+    ConsolidationUniverse,
     ConvertExecutable,
     ConvertTargetType,
     ConvertTarget,
@@ -38,19 +42,26 @@ from mesonbuild.convert.build_systems.target import (
     ConvertBuildTarget,
     ConvertStaticLibrary,
     ConvertSharedLibrary,
+    SelectPoint,
 )
+
+
+@dataclass(frozen=True)
+class ConfigContext:
+    name: str
+    platform: HermeticPlatformInstance
+    custom_selects: T.FrozenSet[SelectInstance]
 
 
 class ConvertBackend:
     """Interface for build system backends."""
 
-    def get_label(self, platform: HermeticPlatformInstance,
-                  custom_instances: T.Set[SelectInstance]) -> T.Set[SelectInstance]:  # fmt: skip
-        os_select = self.get_os_info(platform, MachineChoice.HOST)
-        arch_select = self.get_arch_info(platform, MachineChoice.HOST)
+    def get_label(self, ctx: ConfigContext,
+                  choice: MachineChoice = MachineChoice.HOST) -> ConfigPoint:  # fmt: skip
+        os_select = self.get_os_info(ctx.platform, choice)
+        arch_select = self.get_arch_info(ctx.platform, choice)
 
-        label = {arch_select} | {os_select} | custom_instances
-        return label
+        return ConfigPoint(ctx.name, frozenset({arch_select, os_select}) | ctx.custom_selects)
 
     def get_os_info(self, platform: HermeticPlatformInstance,
                     choice: MachineChoice) -> SelectInstance:  # fmt: skip
@@ -65,19 +76,16 @@ class ConvertBackend:
         raise NotImplementedError
 
     def add_flag_config(self, target: ConvertFlag, instance: ConvertInstanceFlag,
-                        platform: HermeticPlatformInstance,
-                        custom_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
+                        ctx: ConfigContext) -> None:  # fmt: skip
         raise NotImplementedError
 
     def add_include_dir_config(self, target: ConvertIncludeDirectory,
                                instance: ConvertInstanceIncludeDirectory,
-                               platform: HermeticPlatformInstance,
-                               custom_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
+                               ctx: ConfigContext) -> None:  # fmt: skip
         raise NotImplementedError
 
     def add_file_group_config(self, target: ConvertFileGroup, instance: ConvertInstanceFileGroup,
-                              platform: HermeticPlatformInstance,
-                              custom_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
+                              ctx: ConfigContext) -> None:  # fmt: skip
         raise NotImplementedError
 
     def add_custom_target(self, state_tracker: ConvertStateTracker,
@@ -90,8 +98,7 @@ class ConvertBackend:
 
     def add_build_target_config(self, target: ConvertBuildTarget,
                                 instance: ConvertInstanceBuildTargetType,
-                                platform: HermeticPlatformInstance,
-                                custom_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
+                                ctx: ConfigContext) -> None:  # fmt: skip
         raise NotImplementedError
 
     def finish_current_config(self, state_tracker: ConvertStateTracker) -> None:
@@ -188,25 +195,27 @@ class ConvertStateTracker:
 
     def __init__(self, project_config: ConvertProjectConfig, backend: ConvertBackend):
         self.project_config = project_config
-        self.current_platform: T.Optional[HermeticPlatformInstance] = None
-        self.current_custom_select_instances: T.Optional[T.Set[SelectInstance]] = None
+        self.current_config: T.Optional[ConfigContext] = None
         self.all_platforms: T.Set[HermeticPlatformInstance] = set()
+        self.seen_by_config: T.Dict[str, T.Set[SelectPoint]] = defaultdict(set)
         self.output_dir: str = ''
         self.project_dir: str = ''
         self.backend = backend
         self.targets = ConvertTree()
 
     def set_current_config(self, platform_info: HermeticPlatformInstance,
-                           custom_select_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
-        self.current_platform = platform_info
-        self.current_custom_select_instances = custom_select_instances
+                           custom_select_instances: T.Set[SelectInstance],
+                           config_name: str = '') -> None:  # fmt: skip
+        ctx = ConfigContext(config_name, platform_info, frozenset(custom_select_instances))
+        self.current_config = ctx
 
         self.all_platforms.add(platform_info)
+        self.seen_by_config[config_name].add(self.backend.get_label(ctx).point)
 
-    def get_current_config(self) -> T.Tuple[HermeticPlatformInstance, T.Set[SelectInstance]]:
-        if self.current_platform is None or self.current_custom_select_instances is None:
+    def get_current_config(self) -> ConfigContext:
+        if self.current_config is None:
             raise MesonException('Platform or custom select instances not configured')
-        return self.current_platform, self.current_custom_select_instances
+        return self.current_config
 
     def finish_current_config(self) -> None:
         self.backend.finish_current_config(self)
@@ -223,27 +232,27 @@ class ConvertStateTracker:
         if flag.name not in self.targets:
             self.targets[flag.name] = ConvertFlag(flag.name, flag.subdir, flag.language, flag.scope)
 
-        platform, custom_selects = self.get_current_config()
+        ctx = self.get_current_config()
         target = T.cast(ConvertFlag, self.targets[flag.name])
-        target.platforms.add(platform)
-        self.backend.add_flag_config(target, flag, platform, custom_selects)
+        target.platforms.add(ctx.platform)
+        self.backend.add_flag_config(target, flag, ctx)
 
     def add_include_directory(self, inc: ConvertInstanceIncludeDirectory) -> None:
         if inc.name not in self.targets:
             self.targets[inc.name] = ConvertIncludeDirectory(inc.name, inc.subdir)
 
-        platform, custom_selects = self.get_current_config()
+        ctx = self.get_current_config()
         target = T.cast(ConvertIncludeDirectory, self.targets[inc.name])
-        target.platforms.add(platform)
-        self.backend.add_include_dir_config(target, inc, platform, custom_selects)
+        target.platforms.add(ctx.platform)
+        self.backend.add_include_dir_config(target, inc, ctx)
 
     def add_file_group(self, grp: ConvertInstanceFileGroup) -> None:
         if grp.name not in self.targets:
             self.targets[grp.name] = ConvertFileGroup(grp.name, grp.subdir)
-        platform, custom_selects = self.get_current_config()
+        ctx = self.get_current_config()
         target = T.cast(ConvertFileGroup, self.targets[grp.name])
-        target.platforms.add(platform)
-        self.backend.add_file_group_config(target, grp, platform, custom_selects)
+        target.platforms.add(ctx.platform)
+        self.backend.add_file_group_config(target, grp, ctx)
 
     def add_custom_target(self, custom_target: ConvertInstanceCustomTarget) -> None:
         self.backend.add_custom_target(self, custom_target)
@@ -257,18 +266,18 @@ class ConvertStateTracker:
     def add_rust_bindgen(self, rust_bindgen: ConvertInstanceRustBindgen) -> None:
         self.backend.add_rust_bindgen(self, rust_bindgen)
         if rust_bindgen.target_name in self.targets:
-            platform, _ = self.get_current_config()
+            ctx = self.get_current_config()
             target = self.targets[rust_bindgen.target_name]
-            target.platforms.add(platform)
+            target.platforms.add(ctx.platform)
             self._attach_flags(target, rust_bindgen.generated_flags)
 
     def _add_build_target_config(self, target: ConvertBuildTarget,
                                  instance: ConvertInstanceBuildTargetType) -> None:  # fmt: skip
         self._attach_flags(target, instance.generated_flags)
 
-        platform, custom_selects = self.get_current_config()
-        target.platforms.add(platform)
-        self.backend.add_build_target_config(target, instance, platform, custom_selects)
+        ctx = self.get_current_config()
+        target.platforms.add(ctx.platform)
+        self.backend.add_build_target_config(target, instance, ctx)
 
     def add_static_library(self, lib: ConvertInstanceStaticLibrary) -> None:
         if lib.name not in self.targets:
@@ -291,23 +300,11 @@ class ConvertStateTracker:
     def finish(self) -> None:
         self.backend.finish(self)
 
-        all_os_selects: T.Set[SelectInstance] = set()
-        all_arch_selects: T.Set[SelectInstance] = set()
-        all_select_instances: T.List[T.Set[SelectInstance]] = []
-        all_custom_defaults: T.Set[SelectInstance] = set()
+        universe = ConsolidationUniverse(
+            seen_by_config=dict(self.seen_by_config),
+            custom_selects={s.select_id: s for s in self.project_config.get_all_custom_selects()},
+        )
 
-        all_custom_selects = self.project_config.get_all_custom_selects()
-
-        for custom_select in all_custom_selects:
-            all_select_instances.append(custom_select.get_select_instances())
-            all_custom_defaults.add(custom_select.get_default_instance())
-
-        for platform in self.all_platforms:
-            all_os_selects.add(self.backend.get_os_info(platform, MachineChoice.HOST))
-            all_arch_selects.add(self.backend.get_arch_info(platform, MachineChoice.HOST))
-
-        all_select_instances.append(all_os_selects)
-        all_select_instances.append(all_arch_selects)
-
-        for target in self.targets.values():
-            target.finish(all_select_instances, all_custom_defaults)
+        for tree_node in self.targets.walk():
+            for target in tree_node.targets:
+                target.finish(universe)

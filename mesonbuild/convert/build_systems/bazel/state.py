@@ -23,11 +23,13 @@ from mesonbuild.convert.instance.convert_instance_utils import (
 )
 
 from mesonbuild.convert.build_systems.common import (
+    ConfigContext,
     ConvertBackend,
     ConvertTreeNode,
     ConvertStateTracker,
 )
 from mesonbuild.convert.build_systems.target import (
+    ConfigPoint,
     ConvertAttr,
     ConvertFileGroup,
     ConvertIncludeDirectory,
@@ -89,11 +91,8 @@ class BazelBackend(ConvertBackend):
         )
 
     def add_flag_config(self, target: ConvertFlag, instance: ConvertInstanceFlag,
-                        platform: HermeticPlatformInstance,
-                        custom_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
-        os_select = self.get_os_info(platform, MachineChoice.HOST)
-        arch_select = self.get_arch_info(platform, MachineChoice.HOST)
-        label = {arch_select, os_select} | custom_instances
+                        ctx: ConfigContext) -> None:  # fmt: skip
+        label = self.get_label(ctx)
 
         target.get_attribute_node(ConvertAttr.BAZEL_FLAGS).add_conditional_values(
             label, instance.compile_args
@@ -105,11 +104,8 @@ class BazelBackend(ConvertBackend):
 
     def add_include_dir_config(self, target: ConvertIncludeDirectory,
                                instance: ConvertInstanceIncludeDirectory,
-                               platform: HermeticPlatformInstance,
-                               custom_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
-        os_select = self.get_os_info(platform, MachineChoice.HOST)
-        arch_select = self.get_arch_info(platform, MachineChoice.HOST)
-        label = {arch_select, os_select} | custom_instances
+                               ctx: ConfigContext) -> None:  # fmt: skip
+        label = self.get_label(ctx)
 
         target.get_attribute_node(ConvertAttr.INCLUDES).add_conditional_values(
             label, list(instance.paths)
@@ -118,9 +114,8 @@ class BazelBackend(ConvertBackend):
         target.single_attributes[ConvertAttr.BAZEL_HDRS] = GLOB_HEADERS
 
     def add_file_group_config(self, target: ConvertFileGroup, instance: ConvertInstanceFileGroup,
-                              platform: HermeticPlatformInstance,
-                              custom_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
-        label = self.get_label(platform, custom_instances)
+                              ctx: ConfigContext) -> None:  # fmt: skip
+        label = self.get_label(ctx)
         target.get_attribute_node(ConvertAttr.SRCS).add_conditional_values(
             label, list(instance.srcs)
         )
@@ -199,11 +194,8 @@ class BazelBackend(ConvertBackend):
 
     def add_build_target_config(self, target: ConvertBuildTarget,
                                 instance: ConvertInstanceBuildTargetType,
-                                platform: HermeticPlatformInstance,
-                                custom_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
-        os_select = self.get_os_info(platform, instance.machine_choice)
-        arch_select = self.get_arch_info(platform, instance.machine_choice)
-        label = {arch_select, os_select} | custom_instances
+                                ctx: ConfigContext) -> None:  # fmt: skip
+        label = self.get_label(ctx, instance.machine_choice)
 
         bazel_generated_flags: T.List[ConvertId] = [
             ConvertId(generated_flag.name, generated_flag.subdir)
@@ -250,7 +242,7 @@ class BazelBackend(ConvertBackend):
 
     def _process_include_dependencies(self, state_tracker: ConvertStateTracker,
                                       node: ConvertTreeNode,
-                                      label: T.Set[SelectInstance]) -> T.List[ConvertTarget]:  # fmt: skip
+                                      label: ConfigPoint) -> T.List[ConvertTarget]:  # fmt: skip
         """
         Recursively discovers and links include targets.  Returns a list of header providers
         for this node's subtree that are active in 'label'.
@@ -355,10 +347,7 @@ class BazelBackend(ConvertBackend):
         return child_providers
 
     def finish_current_config(self, state_tracker: ConvertStateTracker) -> None:
-        platform, custom_selects = state_tracker.get_current_config()
-        os_select = self.get_os_info(platform, MachineChoice.HOST)
-        arch_select = self.get_arch_info(platform, MachineChoice.HOST)
-        label = {arch_select, os_select} | custom_selects
+        label = self.get_label(state_tracker.get_current_config())
 
         self._process_include_dependencies(state_tracker, state_tracker.targets.root, label)
 

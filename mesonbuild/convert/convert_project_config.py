@@ -7,6 +7,7 @@ import typing as T
 import itertools
 
 from mesonbuild.convert.common_defs import (
+    DEFAULT_VAL,
     ExternalDepKind,
     SelectKind,
     SelectId,
@@ -169,7 +170,7 @@ class ConvertProjectConfig:
         if not variable_options:
             meson_options = static_options.copy()
             select_instances: T.List[SelectInstance] = [
-                SelectInstance(select.select_id, select.default_value) for select in custom_selects
+                SelectInstance(select.select_id, DEFAULT_VAL) for select in custom_selects
             ]
 
             options.append(ProjectOptionsInstance(meson_options, select_instances))
@@ -201,23 +202,28 @@ class ConvertProjectConfig:
         #           {project_opt_a = val1, project_opt_b = val4 }
         #
         #    (...)
+        custom_select_ids = {select.select_id: select for select in custom_selects}
         all_instances: T.List[T.List[MesonOptionInstance]] = []
         for option_name, variants in variable_options.items():
-            opt_instances: T.List[MesonOptionInstance] = []
-            for variant in variants:
-                meson_value = variant['value']
-                select_string = variant['select']
-                opt_instances.append(
-                    MesonOptionInstance(
-                        option_name, meson_value, SelectInstance.parse_from_string(select_string)
-                    )
+            opt_instances = [
+                MesonOptionInstance(
+                    option_name,
+                    variant['value'],
+                    SelectInstance.parse_from_string(variant['select']),
                 )
+                for variant in variants
+            ]
+            if opt_instances:
+                select_id = opt_instances[0].select_instance.select_id
+                if all(inst.select_instance.value != DEFAULT_VAL for inst in opt_instances):
+                    opt_instances.insert(
+                        0,
+                        MesonOptionInstance(
+                            option_name, None, SelectInstance(select_id, DEFAULT_VAL)
+                        ),
+                    )
 
             all_instances.append(opt_instances)
-
-        custom_select_ids: T.Dict[SelectId, CustomSelect] = {}
-        for select in custom_selects:
-            custom_select_ids[select.select_id] = select
 
         all_instances_product = list(itertools.product(*all_instances))
         for instance_set in all_instances_product:
@@ -225,13 +231,13 @@ class ConvertProjectConfig:
             missing_select_ids = custom_select_ids.copy()
             select_instances_loop: T.List[SelectInstance] = []
             for opt_instance in instance_set:
-                meson_options[opt_instance.meson_option] = opt_instance.meson_value
+                if opt_instance.meson_value is not None:
+                    meson_options[opt_instance.meson_option] = opt_instance.meson_value
                 select_instances_loop.append(opt_instance.select_instance)
-                if opt_instance.select_instance.select_id in missing_select_ids:
-                    missing_select_ids.pop(opt_instance.select_instance.select_id)
+                missing_select_ids.pop(opt_instance.select_instance.select_id, None)
 
             select_instances_loop.extend(
-                SelectInstance(select.select_id, select.default_value)
+                SelectInstance(select.select_id, DEFAULT_VAL)
                 for select in missing_select_ids.values()
             )
 
@@ -240,19 +246,18 @@ class ConvertProjectConfig:
         return options
 
     def get_all_custom_selects(self) -> T.List[CustomSelect]:
-        custom_vars_data = self._toml_data.get('custom_variable', [])
-        return [
-            CustomSelect(
-                select_id=SelectId(
-                    select_kind=SelectKind.CUSTOM,
-                    namespace=select_data.get('namespace', ''),
-                    variable=select_data.get('name', ''),
-                ),
-                possible_values=select_data.get('possible_values', []),
-                default_value=select_data.get('default_value', ''),
+        result: T.List[CustomSelect] = []
+        for select_data in self._toml_data.get('custom_variable', []):
+            possible_values = list(select_data.get('possible_values', []))
+            if DEFAULT_VAL not in possible_values:
+                possible_values.append(DEFAULT_VAL)
+            select_id = SelectId(
+                SelectKind.CUSTOM,
+                select_data.get('namespace', ''),
+                select_data.get('name', ''),
             )
-            for select_data in custom_vars_data
-        ]
+            result.append(CustomSelect(select_id, possible_values))
+        return result
 
     def is_dependency_necessary(self, dep_name: str) -> bool:
         # Common libraries usually apart of the libc implementation
